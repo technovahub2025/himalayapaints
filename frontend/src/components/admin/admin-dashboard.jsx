@@ -439,6 +439,7 @@ export function AdminDashboard({ initialItems, initialTableName, tableNames, ema
     const [tableOptions, setTableOptions] = useState(Array.from(new Set([initialTableName, ...tableNames.filter(Boolean)])).sort());
     const [itemRows, setItemRows] = useState(() => initialItems.map(createItemDraft));
     const [rawMaterials, setRawMaterials] = useState([]);
+    const [rawMaterialTotal, setRawMaterialTotal] = useState(0);
     const [productionBatches, setProductionBatches] = useState([]);
     const [sales, setSales] = useState([]);
     const [salesError, setSalesError] = useState(null);
@@ -651,6 +652,7 @@ export function AdminDashboard({ initialItems, initialTableName, tableNames, ema
             setItemRows(nextItems);
             setTableOptions(Array.from(new Set([nextTableName, ...nextTables])).sort());
             setRawMaterials(Array.isArray(materialsData.materials) ? materialsData.materials : []);
+            setRawMaterialTotal(Number(materialsData.total ?? materialsData.materials?.length ?? 0));
             setProductionBatches(Array.isArray(productionData.batches) ? productionData.batches : []);
             try {
                 const salesData = await apiFetch("/api/sales");
@@ -679,6 +681,7 @@ export function AdminDashboard({ initialItems, initialTableName, tableNames, ema
                 apiFetch("/api/production")
             ]);
             setRawMaterials(Array.isArray(materialsData.materials) ? materialsData.materials : []);
+            setRawMaterialTotal(Number(materialsData.total ?? materialsData.materials?.length ?? 0));
             setProductionBatches(Array.isArray(productionData.batches) ? productionData.batches : []);
         }
         catch (error) {
@@ -695,6 +698,13 @@ export function AdminDashboard({ initialItems, initialTableName, tableNames, ema
         finally {
             setLoading(false);
         }
+    }
+
+    async function refreshRawMaterials() {
+        const materialsData = await apiFetch("/api/admin/raw-materials?limit=100", { cache: "no-store" });
+        const materials = Array.isArray(materialsData.materials) ? materialsData.materials : [];
+        setRawMaterials(materials);
+        setRawMaterialTotal(Number(materialsData.total ?? materials.length));
     }
 
     async function refreshSalesData() {
@@ -948,6 +958,7 @@ export function AdminDashboard({ initialItems, initialTableName, tableNames, ema
                     const withoutDuplicate = current.filter((material) => normalizeCode(material.code) !== nextCode);
                     return [...withoutDuplicate, nextMaterial];
                 });
+                setRawMaterialTotal((current) => current + 1);
             }
             toast.success("Raw material created");
             setMaterialForm(EMPTY_MATERIAL_FORM);
@@ -1108,6 +1119,7 @@ export function AdminDashboard({ initialItems, initialTableName, tableNames, ema
             } else {
                 toast.success(`Import completed. ${imported} imported, ${updated} updated.`);
             }
+            await refreshRawMaterials();
         }
         catch (error) {
             toast.error(error instanceof Error ? error.message : "Failed to import raw materials");
@@ -1555,7 +1567,11 @@ export function AdminDashboard({ initialItems, initialTableName, tableNames, ema
                                 <p className="text-lg font-semibold text-slate-950">Raw Material Master</p>
                                 <p className="text-sm text-slate-500">Create new materials, adjust rates, or delete selected rows.</p>
                             </div>
-                            <Badge>{selectedMaterialCodes.length.toLocaleString()} selected</Badge>
+                            <div className="flex flex-wrap items-center justify-end gap-2">
+                                <Badge>{rawMaterialTotal.toLocaleString()} total</Badge>
+                                {materialSearch.trim() ? <Badge>{filteredMaterials.length.toLocaleString()} filtered</Badge> : null}
+                                <Badge>{selectedMaterialCodes.length.toLocaleString()} selected</Badge>
+                            </div>
                         </div>
                     </CardHeader>
                     <CardBody className="space-y-4 p-4 sm:p-6">
