@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Activity, BarChart3, Clock3, Layers3, LoaderCircle, Package2, Pencil, Plus, RefreshCw, Save, Search, Sparkles, Trash2, TrendingUp, Upload, WalletCards, X } from "lucide-react";
+import { Activity, ArrowLeft, ArrowRight, BarChart3, Clock3, Layers3, LoaderCircle, Package2, Pencil, Plus, RefreshCw, Save, Search, Sparkles, Trash2, TrendingUp, Upload, WalletCards, X } from "lucide-react";
 import { toast } from "sonner";
 import { apiFetch } from "@/services/api-client";
 import { Badge, Button, Card, CardBody, CardHeader, Input, Label, Select, Subtitle, Title } from "@/components/ui";
@@ -443,6 +443,10 @@ export function AdminDashboard({ initialItems, initialTableName, tableNames, ema
     const [itemStatusFilter, setItemStatusFilter] = useState("ACTIVE");
     const [rawMaterials, setRawMaterials] = useState([]);
     const [rawMaterialTotal, setRawMaterialTotal] = useState(0);
+    const [rawMaterialFilteredTotal, setRawMaterialFilteredTotal] = useState(0);
+    const [rawMaterialOffset, setRawMaterialOffset] = useState(0);
+    const [rawMaterialHasMore, setRawMaterialHasMore] = useState(false);
+    const [rawMaterialPageLoading, setRawMaterialPageLoading] = useState(false);
     const [productionBatches, setProductionBatches] = useState([]);
     const [sales, setSales] = useState([]);
     const [salesError, setSalesError] = useState(null);
@@ -454,6 +458,8 @@ export function AdminDashboard({ initialItems, initialTableName, tableNames, ema
     const [rawMaterialImportLoading, setRawMaterialImportLoading] = useState(false);
     const [productImportLoading, setProductImportLoading] = useState(false);
     const [selectedMaterialCodes, setSelectedMaterialCodes] = useState([]);
+    const [selectAllMaterialSearch, setSelectAllMaterialSearch] = useState(null);
+    const [excludedSelectedMaterialCodes, setExcludedSelectedMaterialCodes] = useState([]);
     const [tableForm, setTableForm] = useState(EMPTY_TABLE_FORM);
     const [tableRateDraft, setTableRateDraft] = useState("");
     const [materialForm, setMaterialForm] = useState(EMPTY_MATERIAL_FORM);
@@ -472,6 +478,7 @@ export function AdminDashboard({ initialItems, initialTableName, tableNames, ema
     const [salesDateFrom, setSalesDateFrom] = useState("");
     const [salesDateTo, setSalesDateTo] = useState("");
     const rawMaterialImportInputRef = useRef(null);
+    const materialSearchInitializedRef = useRef(false);
     const itemImportInputRef = useRef(null);
     const productImportInputRef = useRef(null);
 
@@ -480,14 +487,13 @@ export function AdminDashboard({ initialItems, initialTableName, tableNames, ema
     }, [rawMaterials]);
 
     const filteredMaterials = useMemo(() => {
-        const needle = materialSearch.trim().toLowerCase();
-        if (!needle) {
-            return rawMaterials;
-        }
-        return rawMaterials.filter((material) => {
-            return [material.code, material.name, String(material.rate ?? ""), String(material.quantity ?? 0), String(material.date ?? ""), formatRawMaterialDate(material.date)].join(" ").toLowerCase().includes(needle);
-        });
-    }, [materialSearch, rawMaterials]);
+        return rawMaterials;
+    }, [rawMaterials]);
+
+    const allMaterialsSelected = selectAllMaterialSearch !== null;
+    const selectedMaterialCount = allMaterialsSelected
+        ? Math.max(0, rawMaterialFilteredTotal - excludedSelectedMaterialCodes.length)
+        : selectedMaterialCodes.length;
 
     const selectedTableItems = useMemo(() => {
         return itemRows.map((row) => {
@@ -640,16 +646,40 @@ export function AdminDashboard({ initialItems, initialTableName, tableNames, ema
                 ])
             )
         );
-        setSelectedMaterialCodes((current) => current.filter((code) => rawMaterials.some((material) => material.code === code)));
     }, [rawMaterials]);
 
-    async function loadDashboardData(nextTableName = selectedTableName) {
+    async function loadRawMaterialsPage(offset = 0, search = materialSearch) {
+        setRawMaterialPageLoading(true);
+        try {
+            const query = new URLSearchParams({
+                limit: "100",
+                offset: String(Math.max(0, offset))
+            });
+            if (search.trim()) {
+                query.set("search", search.trim());
+            }
+            const materialsData = await apiFetch(`/api/admin/raw-materials?${query.toString()}`, { cache: "no-store" });
+            const materials = Array.isArray(materialsData.materials) ? materialsData.materials : [];
+            const total = Number(materialsData.total ?? materials.length);
+            setRawMaterials(materials);
+            setRawMaterialFilteredTotal(total);
+            setRawMaterialOffset(Math.max(0, offset));
+            setRawMaterialHasMore(Boolean(materialsData.hasMore));
+            if (!search.trim()) {
+                setRawMaterialTotal(total);
+            }
+        } finally {
+            setRawMaterialPageLoading(false);
+        }
+    }
+
+    async function loadDashboardData(nextTableName = selectedTableName, materialOffset = 0) {
         setLoading(true);
         try {
             const [itemsData, tablesData, materialsData, productionData] = await Promise.all([
                 apiFetch(`/api/admin/items?tableName=${encodeURIComponent(nextTableName)}`),
                 apiFetch("/api/admin/tables"),
-                apiFetch("/api/admin/raw-materials?limit=100"),
+                apiFetch(`/api/admin/raw-materials?limit=100&offset=${materialOffset}${materialSearch.trim() ? `&search=${encodeURIComponent(materialSearch.trim())}` : ""}`),
                 apiFetch("/api/production")
             ]);
             const nextItems = Array.isArray(itemsData.items) ? itemsData.items.map(createItemDraft) : [];
@@ -658,7 +688,13 @@ export function AdminDashboard({ initialItems, initialTableName, tableNames, ema
             setItemRows(nextItems);
             setTableOptions(Array.from(new Set([nextTableName, ...nextTables])).sort());
             setRawMaterials(Array.isArray(materialsData.materials) ? materialsData.materials : []);
-            setRawMaterialTotal(Number(materialsData.total ?? materialsData.materials?.length ?? 0));
+            const materialTotal = Number(materialsData.total ?? materialsData.materials?.length ?? 0);
+            setRawMaterialFilteredTotal(materialTotal);
+            setRawMaterialOffset(materialOffset);
+            setRawMaterialHasMore(Boolean(materialsData.hasMore));
+            if (!materialSearch.trim()) {
+                setRawMaterialTotal(materialTotal);
+            }
             setProductionBatches(Array.isArray(productionData.batches) ? productionData.batches : []);
             try {
                 const salesData = await apiFetch("/api/sales");
@@ -683,11 +719,15 @@ export function AdminDashboard({ initialItems, initialTableName, tableNames, ema
         setLoading(true);
         try {
             const [materialsData, productionData] = await Promise.all([
-                apiFetch("/api/admin/raw-materials?limit=100"),
+                apiFetch("/api/admin/raw-materials?limit=100&offset=0"),
                 apiFetch("/api/production")
             ]);
             setRawMaterials(Array.isArray(materialsData.materials) ? materialsData.materials : []);
-            setRawMaterialTotal(Number(materialsData.total ?? materialsData.materials?.length ?? 0));
+            const materialTotal = Number(materialsData.total ?? materialsData.materials?.length ?? 0);
+            setRawMaterialTotal(materialTotal);
+            setRawMaterialFilteredTotal(materialTotal);
+            setRawMaterialOffset(0);
+            setRawMaterialHasMore(Boolean(materialsData.hasMore));
             setProductionBatches(Array.isArray(productionData.batches) ? productionData.batches : []);
         }
         catch (error) {
@@ -707,10 +747,7 @@ export function AdminDashboard({ initialItems, initialTableName, tableNames, ema
     }
 
     async function refreshRawMaterials() {
-        const materialsData = await apiFetch("/api/admin/raw-materials?limit=100", { cache: "no-store" });
-        const materials = Array.isArray(materialsData.materials) ? materialsData.materials : [];
-        setRawMaterials(materials);
-        setRawMaterialTotal(Number(materialsData.total ?? materials.length));
+        await loadRawMaterialsPage(0, materialSearch);
     }
 
     async function refreshSalesData() {
@@ -746,6 +783,19 @@ export function AdminDashboard({ initialItems, initialTableName, tableNames, ema
         // The parent already fetched the initial table/items payload. Fetch only
         // analytics data here; workspace refreshes fetch the complete payload.
     }, []);
+
+    useEffect(() => {
+        if (!materialSearchInitializedRef.current) {
+            materialSearchInitializedRef.current = true;
+            return;
+        }
+        setSelectedMaterialCodes([]);
+        setSelectAllMaterialSearch(null);
+        setExcludedSelectedMaterialCodes([]);
+        void loadRawMaterialsPage(0, materialSearch).catch((error) => {
+            toast.error(error instanceof Error ? error.message : "Failed to load raw materials");
+        });
+    }, [materialSearch]);
 
     function handleItemChange(index, field, value) {
         setItemRows((current) => current.map((row, rowIndex) => {
@@ -1138,11 +1188,11 @@ export function AdminDashboard({ initialItems, initialTableName, tableNames, ema
     }
 
     async function deleteSelectedMaterials() {
-        if (selectedMaterialCodes.length === 0) {
+        if (selectedMaterialCount === 0) {
             toast.error("Select raw materials to delete.");
             return;
         }
-        const confirmed = window.confirm(`Delete ${selectedMaterialCodes.length} raw material(s)?`);
+        const confirmed = window.confirm(`Delete ${selectedMaterialCount} raw material(s)?`);
         if (!confirmed) {
             return;
         }
@@ -1150,10 +1200,18 @@ export function AdminDashboard({ initialItems, initialTableName, tableNames, ema
         try {
             await apiFetch("/api/admin/raw-materials", {
                 method: "DELETE",
-                json: { codes: selectedMaterialCodes }
+                json: allMaterialsSelected
+                    ? {
+                        selectAll: true,
+                        search: selectAllMaterialSearch,
+                        excludedCodes: excludedSelectedMaterialCodes
+                    }
+                    : { codes: selectedMaterialCodes }
             });
             toast.success("Raw materials deleted");
             setSelectedMaterialCodes([]);
+            setSelectAllMaterialSearch(null);
+            setExcludedSelectedMaterialCodes([]);
             await loadDashboardData(selectedTableName);
         }
         catch (error) {
@@ -1165,18 +1223,16 @@ export function AdminDashboard({ initialItems, initialTableName, tableNames, ema
     }
 
     function toggleAllMaterialSelection() {
-        const visibleCodes = filteredMaterials.map((material) => material.code);
-        if (visibleCodes.length === 0) return;
-
-        const allVisibleSelected = visibleCodes.every((code) =>
-            selectedMaterialCodes.includes(code)
-        );
-
-        setSelectedMaterialCodes((current) =>
-            allVisibleSelected
-                ? current.filter((code) => !visibleCodes.includes(code))
-                : [...new Set([...current, ...visibleCodes])]
-        );
+        if (filteredMaterials.length === 0) return;
+        if (allMaterialsSelected) {
+            setSelectAllMaterialSearch(null);
+            setExcludedSelectedMaterialCodes([]);
+            setSelectedMaterialCodes([]);
+            return;
+        }
+        setSelectedMaterialCodes([]);
+        setExcludedSelectedMaterialCodes([]);
+        setSelectAllMaterialSearch(materialSearch.trim());
     }
 
     async function deleteSingleMaterial(code) {
@@ -1193,6 +1249,8 @@ export function AdminDashboard({ initialItems, initialTableName, tableNames, ema
             setSelectedMaterialCodes((current) =>
                 current.filter((entry) => entry !== code)
             );
+            setSelectAllMaterialSearch(null);
+            setExcludedSelectedMaterialCodes([]);
             await loadDashboardData(selectedTableName);
         } catch (error) {
             toast.error(error instanceof Error ? error.message : "Failed to delete raw material");
@@ -1202,12 +1260,15 @@ export function AdminDashboard({ initialItems, initialTableName, tableNames, ema
     }
 
     function toggleMaterialSelection(code) {
-        setSelectedMaterialCodes((current) => {
-            if (current.includes(code)) {
-                return current.filter((entry) => entry !== code);
-            }
-            return [...current, code];
-        });
+        if (allMaterialsSelected) {
+            setExcludedSelectedMaterialCodes((current) => current.includes(code)
+                ? current.filter((entry) => entry !== code)
+                : [...current, code]);
+            return;
+        }
+        setSelectedMaterialCodes((current) => current.includes(code)
+            ? current.filter((entry) => entry !== code)
+            : [...current, code]);
     }
     function openRawMaterialImport() {
         rawMaterialImportInputRef.current?.click();
@@ -1837,8 +1898,8 @@ export function AdminDashboard({ initialItems, initialTableName, tableNames, ema
                             </div>
                             <div className="flex flex-wrap items-center justify-end gap-2">
                                 <Badge>{rawMaterialTotal.toLocaleString()} total</Badge>
-                                {materialSearch.trim() ? <Badge>{filteredMaterials.length.toLocaleString()} filtered</Badge> : null}
-                                <Badge>{selectedMaterialCodes.length.toLocaleString()} selected</Badge>
+                                {materialSearch.trim() ? <Badge>{rawMaterialFilteredTotal.toLocaleString()} filtered</Badge> : null}
+                                <Badge>{selectedMaterialCount.toLocaleString()} selected</Badge>
                             </div>
                         </div>
                     </CardHeader>
@@ -1866,10 +1927,14 @@ export function AdminDashboard({ initialItems, initialTableName, tableNames, ema
                             </div>
                         </div>
                         <div className="flex flex-wrap gap-2 sm:gap-3">
-                            <Button variant="secondary" onClick={toggleAllMaterialSelection} disabled={savingMaterial || filteredMaterials.length === 0}>
-    {filteredMaterials.length > 0 && filteredMaterials.every((material) => selectedMaterialCodes.includes(material.code)) ? "Clear Visible Selection" : "Select All"}
+                            <Button variant="secondary" onClick={toggleAllMaterialSelection} disabled={savingMaterial || rawMaterialPageLoading || filteredMaterials.length === 0}>
+    {allMaterialsSelected ? "Clear Selection" : "Select All"}
 </Button>
-<Button variant="secondary" onClick={() => setSelectedMaterialCodes([])} disabled={savingMaterial || selectedMaterialCodes.length === 0}>
+<Button variant="secondary" onClick={() => {
+    setSelectedMaterialCodes([]);
+    setSelectAllMaterialSearch(null);
+    setExcludedSelectedMaterialCodes([]);
+}} disabled={savingMaterial || selectedMaterialCount === 0}>
     Clear Selection
 </Button>
                             <Button variant="secondary" onClick={createRawMaterial} disabled={savingMaterial}>
@@ -1895,6 +1960,23 @@ export function AdminDashboard({ initialItems, initialTableName, tableNames, ema
                         <div className="relative">
                             <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                             <Input value={materialSearch} onChange={(event) => setMaterialSearch(event.target.value)} placeholder="Search raw materials" className="pl-11" />
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-slate-500">
+                            <span>
+                                {rawMaterialFilteredTotal === 0
+                                    ? "No raw materials"
+                                    : `Showing ${rawMaterialOffset + 1}-${Math.min(rawMaterialOffset + filteredMaterials.length, rawMaterialFilteredTotal)} of ${rawMaterialFilteredTotal}`}
+                            </span>
+                            <div className="flex gap-2">
+                                <Button variant="ghost" onClick={() => void loadRawMaterialsPage(rawMaterialOffset - 100, materialSearch)} disabled={rawMaterialPageLoading || rawMaterialOffset === 0}>
+                                    <ArrowLeft className="mr-2 h-4 w-4" />
+                                    Previous
+                                </Button>
+                                <Button variant="ghost" onClick={() => void loadRawMaterialsPage(rawMaterialOffset + 100, materialSearch)} disabled={rawMaterialPageLoading || !rawMaterialHasMore}>
+                                    Next
+                                    <ArrowRight className="ml-2 h-4 w-4" />
+                                </Button>
+                            </div>
                         </div>
                         <div className="grid gap-3 md:hidden">
                             {filteredMaterials.length > 0 ? filteredMaterials.map((material) => {
@@ -1956,7 +2038,7 @@ export function AdminDashboard({ initialItems, initialTableName, tableNames, ema
                                             <div className="flex flex-col gap-2">
                                                 <input
                                                     type="checkbox"
-                                                    checked={selectedMaterialCodes.includes(material.code)}
+                                                    checked={allMaterialsSelected ? !excludedSelectedMaterialCodes.includes(material.code) : selectedMaterialCodes.includes(material.code)}
                                                     onChange={() => toggleMaterialSelection(material.code)}
                                                     className="h-4 w-4 rounded border-slate-300 text-teal-600 focus:ring-teal-600"
                                                 />
@@ -2010,7 +2092,7 @@ export function AdminDashboard({ initialItems, initialTableName, tableNames, ema
                                                 <td className="px-4 py-3">
                                                     <input
                                                         type="checkbox"
-                                                        checked={selectedMaterialCodes.includes(material.code)}
+                                                        checked={allMaterialsSelected ? !excludedSelectedMaterialCodes.includes(material.code) : selectedMaterialCodes.includes(material.code)}
                                                         onChange={() => toggleMaterialSelection(material.code)}
                                                         className="h-4 w-4 rounded border-slate-300 text-teal-600 focus:ring-teal-600"
                                                     />

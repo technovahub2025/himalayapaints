@@ -21,6 +21,27 @@ function escapeRegExp(value) {
     return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+function buildRawMaterialFilter(search = "", code = "") {
+    const filter = {};
+    const normalizedCode = code.trim();
+    const normalizedSearch = search.trim();
+
+    if (normalizedCode) {
+        filter.code = new RegExp(`^${escapeRegExp(normalizedCode)}$`, "i");
+    } else if (normalizedSearch) {
+        const safeSearch = escapeRegExp(normalizedSearch);
+        filter.$or = [
+            { code: new RegExp(safeSearch, "i") },
+            { name: new RegExp(safeSearch, "i") }
+        ];
+        if (!Number.isNaN(Number(normalizedSearch))) {
+            filter.$or.push({ rate: Number(normalizedSearch) });
+        }
+    }
+
+    return filter;
+}
+
 export async function getRawMaterials(req, res) {
     const auth = await getAuthFromRequest(req);
 
@@ -51,27 +72,7 @@ export async function getRawMaterials(req, res) {
             ? req.query.code.trim()
             : "";
 
-    const filter = {};
-
-    if (code) {
-        filter.code = new RegExp(
-            `^${escapeRegExp(code)}$`,
-            "i"
-        );
-    } else if (search) {
-        const safeSearch = escapeRegExp(search);
-
-        filter.$or = [
-            { code: new RegExp(safeSearch, "i") },
-            { name: new RegExp(safeSearch, "i") }
-        ];
-
-        if (!Number.isNaN(Number(search))) {
-            filter.$or.push({
-                rate: Number(search)
-            });
-        }
-    }
+    const filter = buildRawMaterialFilter(search, code);
 
     const total = await RawMaterial.countDocuments(filter);
 
@@ -1680,10 +1681,14 @@ export async function deleteRawMaterials(
     }
 
     try {
+        const selectAll = req.body.selectAll === true;
         const codes =
             Array.isArray(req.body.codes)
                 ? req.body.codes
                 : [];
+        const excludedCodes = Array.isArray(req.body.excludedCodes)
+            ? req.body.excludedCodes
+            : [];
 
         const normalizedCodes =
             Array.from(
@@ -1708,9 +1713,12 @@ export async function deleteRawMaterials(
                 )
             );
 
-        if (
-            normalizedCodes.length === 0
-        ) {
+        const normalizedExcludedCodes = Array.from(new Set(excludedCodes
+            .filter((code) => typeof code === "string")
+            .map((code) => normalizeCode(code))
+            .filter(Boolean)));
+
+        if (!selectAll && normalizedCodes.length === 0) {
             return res.status(400).json({
                 message:
                     "No raw materials selected for deletion"
@@ -1719,48 +1727,43 @@ export async function deleteRawMaterials(
 
         await dbConnect();
 
-        const materials =
-            await RawMaterial.find()
+        let deletionFilter;
+        let deletedCodes = [];
+        if (selectAll) {
+            const search = typeof req.body.search === "string"
+                ? req.body.search.trim()
+                : "";
+            const searchFilter = buildRawMaterialFilter(search);
+            deletionFilter = normalizedExcludedCodes.length > 0
+                ? { $and: [searchFilter, { code: { $nin: normalizedExcludedCodes.map((code) => new RegExp(`^${escapeRegExp(code)}$`, "i")) } }] }
+                : searchFilter;
+        } else {
+            const materials = await RawMaterial.find()
                 .select("_id code")
                 .lean();
 
-        const matchedMaterials =
-            materials.filter(
-                (material) =>
-                    normalizedCodes.includes(
-                        normalizeCode(
-                            material.code
-                        )
-                    )
-            );
+            const matchedMaterials = materials.filter((material) => normalizedCodes.includes(normalizeCode(material.code)));
+            if (matchedMaterials.length === 0) {
+                return res.status(404).json({ message: "No matching raw materials found" });
+            }
 
-        if (
-            matchedMaterials.length === 0
-        ) {
+            deletionFilter = { _id: { $in: matchedMaterials.map((material) => material._id) } };
+            deletedCodes = matchedMaterials.map((material) => material.code);
+        }
+
+        const deletedCount = await RawMaterial.countDocuments(deletionFilter);
+        if (deletedCount === 0) {
             return res.status(404).json({
                 message:
                     "No matching raw materials found"
             });
         }
 
-        await RawMaterial.deleteMany({
-            _id: {
-                $in:
-                    matchedMaterials.map(
-                        (material) =>
-                            material._id
-                    )
-            }
-        });
+        await RawMaterial.deleteMany(deletionFilter);
 
         return res.json({
-            deletedCount:
-                matchedMaterials.length,
-            deletedCodes:
-                matchedMaterials.map(
-                    (material) =>
-                        material.code
-                )
+            deletedCount,
+            deletedCodes
         });
     } catch {
         return res.status(500).json({
