@@ -1225,9 +1225,6 @@ export function AdminDashboard({ initialItems, initialTableName, tableNames, ema
     function toggleAllMaterialSelection() {
         if (filteredMaterials.length === 0) return;
         if (allMaterialsSelected) {
-            setSelectAllMaterialSearch(null);
-            setExcludedSelectedMaterialCodes([]);
-            setSelectedMaterialCodes([]);
             return;
         }
         setSelectedMaterialCodes([]);
@@ -1928,7 +1925,7 @@ export function AdminDashboard({ initialItems, initialTableName, tableNames, ema
                         </div>
                         <div className="flex flex-wrap gap-2 sm:gap-3">
                             <Button variant="secondary" onClick={toggleAllMaterialSelection} disabled={savingMaterial || rawMaterialPageLoading || filteredMaterials.length === 0}>
-    {allMaterialsSelected ? "Clear Selection" : "Select All"}
+    Select All
 </Button>
 <Button variant="secondary" onClick={() => {
     setSelectedMaterialCodes([]);
