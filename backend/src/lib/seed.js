@@ -5,12 +5,12 @@ import Table from "../models/Table.js";
 import User from "../models/User.js";
 const DEFAULT_ADMIN = {
     email: "himalayaadmin@gmail.com",
-    password: "test@123",
+    password: "himalayaadmin123",
     role: "admin"
 };
 const DEFAULT_USER = {
     email: "himalayauser@gmail.com",
-    password: "test@123",
+    password: "himalayauser123",
     role: "user"
 };
 const DEFAULT_TABLE_NAME = "Table 1";
