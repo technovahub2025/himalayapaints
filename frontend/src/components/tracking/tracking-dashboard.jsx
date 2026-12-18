@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Eye, FileSpreadsheet, FileText } from "lucide-react";
+import { Eye, FileSpreadsheet, FileText, Trash2 } from "lucide-react";
 import { Button, Card, CardBody, CardHeader, Input, Subtitle, Title } from "@/components/ui";
 import { formatProductLabel } from "@/lib/product-label";
 import { toast } from "sonner";
@@ -12,22 +12,28 @@ export function TrackingDashboard({ email, role }) {
     const [searchTerm, setSearchTerm] = useState("");
     const [quickFilter, setQuickFilter] = useState("all");
     const [visibleCount, setVisibleCount] = useState(HISTORY_PAGE_SIZE);
+    const [selectedBatchIds, setSelectedBatchIds] = useState(() => new Set());
+    const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+    const [deleting, setDeleting] = useState(false);
     const historyScrollRef = useRef(null);
     const historyLoadMoreRef = useRef(null);
     const batchDetailsRef = useRef(null);
+    const selectAllRef = useRef(null);
+    async function refreshProductionHistory(isCancelled = () => false) {
+        const productionResponse = await fetch("/api/production");
+        const productionData = await productionResponse.json();
+        if (!productionResponse.ok)
+            throw new Error(productionData.message || "Failed to load production data");
+        if (isCancelled()) return;
+        setProductionBatches(Array.isArray(productionData.batches) ? productionData.batches : []);
+        setSelectedBatchId("");
+    }
     useEffect(() => {
         let cancelled = false;
         async function loadData() {
             setLoading(true);
             try {
-                const productionResponse = await fetch("/api/production");
-                const productionData = await productionResponse.json();
-                if (cancelled)
-                    return;
-                if (!productionResponse.ok)
-                    throw new Error(productionData.message || "Failed to load production data");
-                setProductionBatches(Array.isArray(productionData.batches) ? productionData.batches : []);
-                setSelectedBatchId("");
+                await refreshProductionHistory(() => cancelled);
             }
             catch (error) {
                 if (!cancelled) {
@@ -73,7 +79,7 @@ export function TrackingDashboard({ email, role }) {
     const selectedBatch = productionBatches.find((batch) => batch._id === selectedBatchId) ?? null;
     const selectedPackRows = Array.isArray(selectedBatch?.packRows) ? selectedBatch.packRows : [];
     const visiblePackRows = selectedPackRows.filter((row) => row.packSize.trim() !== "" || row.quantity.trim() !== "");
-    const visibleBatches = useMemo(() => {
+    const matchingBatches = useMemo(() => {
         const now = new Date();
         const startOfToday = new Date(now);
         startOfToday.setHours(0, 0, 0, 0);
@@ -95,8 +101,17 @@ export function TrackingDashboard({ email, role }) {
             }
             return true;
         });
-        return nextFiltered.slice(0, visibleCount);
-    }, [filteredBatches, quickFilter, visibleCount]);
+        return nextFiltered;
+    }, [filteredBatches, quickFilter]);
+    const visibleBatches = useMemo(() => matchingBatches.slice(0, visibleCount), [matchingBatches, visibleCount]);
+    const selectedCount = selectedBatchIds.size;
+    const allMatchingSelected = matchingBatches.length > 0 && matchingBatches.every((batch) => selectedBatchIds.has(batch._id));
+    const someMatchingSelected = matchingBatches.some((batch) => selectedBatchIds.has(batch._id));
+    useEffect(() => {
+        if (selectAllRef.current) {
+            selectAllRef.current.indeterminate = someMatchingSelected && !allMatchingSelected;
+        }
+    }, [someMatchingSelected, allMatchingSelected]);
     useEffect(() => {
         setVisibleCount(HISTORY_PAGE_SIZE);
     }, [searchTerm, quickFilter, productionBatches]);
@@ -106,7 +121,7 @@ export function TrackingDashboard({ email, role }) {
         if (!root || !target) {
             return;
         }
-        if (visibleCount >= filteredBatches.length) {
+        if (visibleCount >= matchingBatches.length) {
             return;
         }
         const observer = new IntersectionObserver((entries) => {
@@ -114,14 +129,55 @@ export function TrackingDashboard({ email, role }) {
             if (!entry?.isIntersecting) {
                 return;
             }
-            setVisibleCount((current) => Math.min(current + HISTORY_PAGE_SIZE, filteredBatches.length));
+            setVisibleCount((current) => Math.min(current + HISTORY_PAGE_SIZE, matchingBatches.length));
         }, {
             root,
             rootMargin: "120px"
         });
         observer.observe(target);
         return () => observer.disconnect();
-    }, [filteredBatches.length, visibleCount]);
+    }, [matchingBatches.length, visibleCount]);
+    function toggleBatchSelection(batchId) {
+        setSelectedBatchIds((current) => {
+            const next = new Set(current);
+            if (next.has(batchId)) next.delete(batchId);
+            else next.add(batchId);
+            return next;
+        });
+    }
+    function toggleAllMatching() {
+        setSelectedBatchIds((current) => {
+            const next = new Set(current);
+            if (allMatchingSelected) matchingBatches.forEach((batch) => next.delete(batch._id));
+            else matchingBatches.forEach((batch) => next.add(batch._id));
+            return next;
+        });
+    }
+    async function deleteSelectedBatches() {
+        const ids = [...selectedBatchIds];
+        if (ids.length === 0) return;
+        setDeleting(true);
+        try {
+            const response = await fetch("/api/production", {
+                method: "DELETE",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ ids })
+            });
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(data.message || "Failed to delete production history records");
+            const deletedCount = Number(data.deletedCount ?? ids.length);
+            setSelectedBatchIds(new Set());
+            setConfirmDeleteOpen(false);
+            await refreshProductionHistory();
+            toast.success(`${deletedCount} production history record${deletedCount === 1 ? "" : "s"} deleted`);
+        }
+        catch (error) {
+            toast.error(error instanceof Error ? error.message : "Failed to delete production history records");
+        }
+        finally {
+            setDeleting(false);
+        }
+    }
     function formatDateTime(value) {
         return value ? new Date(value).toLocaleString() : "-";
     }
@@ -447,20 +503,30 @@ export function TrackingDashboard({ email, role }) {
       <Card>
         <CardHeader>
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-            <p className="text-lg font-semibold">Production History</p>
-            <p className="text-sm text-muted">
-              {visibleBatches.length.toLocaleString()} of {productionBatches.length.toLocaleString()} batches
-            </p>
+            <div>
+              <p className="text-lg font-semibold">Production History</p>
+              <p className="text-sm text-muted">
+                {visibleBatches.length.toLocaleString()} of {productionBatches.length.toLocaleString()} batches
+                {selectedCount > 0 ? ` · ${selectedCount} selected` : ""}
+              </p>
+            </div>
+            {role === "admin" ? (<Button variant="danger" disabled={selectedCount === 0 || deleting} onClick={() => setConfirmDeleteOpen(true)}>
+              <Trash2 className="mr-2 h-4 w-4" />
+              Delete Selected ({selectedCount})
+            </Button>) : null}
           </div>
         </CardHeader>
         <CardBody className="p-0">
           <div className="md:hidden p-4 space-y-3">
             {loading ? (<div className="rounded-2xl border border-line bg-white p-4 text-sm text-muted">Loading production history...</div>) : visibleBatches.length > 0 ? (visibleBatches.map((batch) => (<div key={batch._id} className="rounded-2xl border border-line bg-white p-4 shadow-sm">
                 <div className="flex items-start justify-between gap-3">
-                  <div>
+                  <div className="flex items-start gap-3">
+                    {role === "admin" ? (<input type="checkbox" aria-label={`Select ${batch.batchNo || "production batch"}`} checked={selectedBatchIds.has(batch._id)} onChange={() => toggleBatchSelection(batch._id)} className="mt-1 h-4 w-4 accent-rose-600" />) : null}
+                    <div>
                     <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-muted">Product</p>
                     <p className="mt-1 text-sm font-semibold text-ink">{formatProductLabel(batch.productName)}</p>
                     <p className="mt-1 text-xs text-muted">{batch.batchNo || "N/A"}</p>
+                    </div>
                   </div>
                   <p className="text-sm font-semibold text-ink">{batch.actualKg.toLocaleString()} KG</p>
                 </div>
@@ -481,12 +547,15 @@ export function TrackingDashboard({ email, role }) {
                   </Button>
                 </div>
               </div>))) : (<div className="rounded-2xl border border-line bg-white p-4 text-sm text-muted">{searchTerm.trim() || quickFilter !== "all" ? "No batches match your filters." : "No production batches saved yet."}</div>)}
-            {visibleCount < filteredBatches.length ? (<div ref={historyLoadMoreRef} className="py-3 text-center text-xs text-muted">Loading more batches...</div>) : null}
+            {visibleCount < matchingBatches.length ? (<div ref={historyLoadMoreRef} className="py-3 text-center text-xs text-muted">Loading more batches...</div>) : null}
           </div>
           <div ref={historyScrollRef} className="hidden max-h-[620px] overflow-auto md:block">
             <table className="min-w-[860px] sm:min-w-[1100px] w-full border-collapse">
               <thead className="bg-slate-50 text-left text-[11px] text-muted sm:text-sm">
                 <tr>
+                  {role === "admin" ? (<th className="w-12 px-4 py-4 sm:px-5">
+                    <input ref={selectAllRef} type="checkbox" aria-label="Select all matching production history records" checked={allMatchingSelected} onChange={toggleAllMatching} disabled={matchingBatches.length === 0} className="h-4 w-4 accent-rose-600" />
+                  </th>) : null}
                   <th className="px-4 py-4 font-medium sm:px-5">Product</th>
                   <th className="px-4 py-4 font-medium sm:px-5">Batch No</th>
                   <th className="px-4 py-4 font-medium sm:px-5">Actual KG</th>
@@ -497,10 +566,13 @@ export function TrackingDashboard({ email, role }) {
               </thead>
               <tbody>
                 {loading ? (<tr>
-                    <td className="px-4 py-6 text-sm text-muted sm:px-5" colSpan={6}>
+                    <td className="px-4 py-6 text-sm text-muted sm:px-5" colSpan={role === "admin" ? 7 : 6}>
                       Loading production history...
                     </td>
                   </tr>) : visibleBatches.length > 0 ? (visibleBatches.map((batch) => (<tr key={batch._id} className="border-t border-line">
+                      {role === "admin" ? (<td className="px-4 py-4 sm:px-5">
+                        <input type="checkbox" aria-label={`Select ${batch.batchNo || "production batch"}`} checked={selectedBatchIds.has(batch._id)} onChange={() => toggleBatchSelection(batch._id)} className="h-4 w-4 accent-rose-600" />
+                      </td>) : null}
                       <td className="px-4 py-4 sm:px-5">
                         <div className="font-semibold text-ink">{formatProductLabel(batch.productName)}</div>
                       </td>
@@ -519,13 +591,13 @@ export function TrackingDashboard({ email, role }) {
                         </div>
                       </td>
                     </tr>))) : (<tr>
-                    <td className="px-4 py-6 text-sm text-muted sm:px-5" colSpan={6}>
+                    <td className="px-4 py-6 text-sm text-muted sm:px-5" colSpan={role === "admin" ? 7 : 6}>
                       {searchTerm.trim() || quickFilter !== "all" ? "No batches match your filters." : "No production batches saved yet."}
                     </td>
                   </tr>)}
               </tbody>
             </table>
-            {visibleCount < filteredBatches.length ? (<div ref={historyLoadMoreRef} className="px-5 py-4 text-center text-xs text-muted">
+            {visibleCount < matchingBatches.length ? (<div ref={historyLoadMoreRef} className="px-5 py-4 text-center text-xs text-muted">
                 Loading more batches...
               </div>) : null}
           </div>
@@ -707,5 +779,16 @@ export function TrackingDashboard({ email, role }) {
         </CardBody>
         </Card>
       </div>
+      {confirmDeleteOpen ? (<div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4" role="dialog" aria-modal="true" aria-labelledby="delete-production-title">
+        <div className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl">
+          <h2 id="delete-production-title" className="text-lg font-semibold text-ink">Delete production history</h2>
+          <p className="mt-3 text-sm text-muted">Are you sure you want to delete the selected production history records?</p>
+          <p className="mt-2 text-sm font-semibold text-ink">{selectedCount} record{selectedCount === 1 ? "" : "s"} will be deleted.</p>
+          <div className="mt-6 flex justify-end gap-3">
+            <Button variant="secondary" disabled={deleting} onClick={() => setConfirmDeleteOpen(false)}>Cancel</Button>
+            <Button variant="danger" disabled={deleting} onClick={deleteSelectedBatches}>{deleting ? "Deleting..." : "Delete"}</Button>
+          </div>
+        </div>
+      </div>) : null}
     </div>);
 }

@@ -149,3 +149,28 @@ export async function createProductionBatch(req, res) {
     }
 }
 
+export async function deleteProductionBatches(req, res) {
+    const auth = await getAuthFromRequest(req);
+    if (!auth || auth.role !== "admin")
+        return forbidden(res);
+
+    const requestedIds = Array.isArray(req.body?.ids) ? req.body.ids : null;
+    if (!requestedIds || requestedIds.length === 0 || requestedIds.length > 500) {
+        return res.status(400).json({ message: "Provide between 1 and 500 production history record IDs." });
+    }
+
+    const ids = [...new Set(requestedIds.map((id) => String(id).trim()))];
+    if (ids.some((id) => !mongoose.isValidObjectId(id))) {
+        return res.status(400).json({ message: "One or more production history record IDs are invalid." });
+    }
+
+    try {
+        await dbConnect();
+        const result = await ProductionBatch.deleteMany({ _id: { $in: ids } });
+        return res.json({ deletedCount: result.deletedCount ?? 0 });
+    }
+    catch {
+        return res.status(500).json({ message: "Failed to delete production history records" });
+    }
+}
+
